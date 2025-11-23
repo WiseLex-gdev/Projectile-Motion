@@ -1,160 +1,572 @@
-import sys
+﻿import sys
 import math
-from PyQt6.QtCore import QTimer
-from PyQt6.QtWidgets import (
-    QApplication, QWidget, QLabel, QLineEdit,
-    QPushButton, QVBoxLayout, QHBoxLayout
-)
+from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtWidgets import QApplication, QWidget, QLabel, QLineEdit, QPushButton, QVBoxLayout, QHBoxLayout, QStackedLayout, QComboBox, QTextEdit, QFormLayout, QScrollArea
 from PyQt6.QtGui import QPainter, QPen, QColor
 
-
-class ProjectileWidget(QWidget):
-    GRAVITY = 9.8
-    SCALE = 5.0
-
+class ProjectileSimulator(QWidget):
+    SCALE, GRAVITY = 40, 9.8
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Projectile Motion Simulation")
-        self.setFixedSize(800, 600)
-
-        self.vx = 0
-        self.vy = 0
-        self.x = 0
-        self.y = 0
-        self.running = False
-        self.trajectory = []
-
+        self.setMinimumSize(400, 300)
+        self.setStyleSheet('background-color: #e8f4f8;')
+        self.trajectory, self.x, self.y, self.vx, self.vy = [], 0.0, 0.0, 0.0, 0.0
+        self.running, self.dt, self.zoom = False, 0.05, 1.0
+        self.is_vertical_launch = False
         self.timer = QTimer()
         self.timer.timeout.connect(self.update_position)
-        self.dt = 0.02  
-
-        # UI
-        self.time_label = QLabel("Time: 0.0 s")
-        self.height_label = QLabel("Max Height: 0.0 m")
-        self.range_label = QLabel("Range: 0.0 m")
-
-        self.speed_input = QLineEdit()
-        self.speed_input.setPlaceholderText("Initial speed (m/s)")
-        self.angle_input = QLineEdit()
-        self.angle_input.setPlaceholderText("Launch angle (°)")
-
-        self.launch_button = QPushButton("Launch")
-        self.pause_button = QPushButton("Pause")
-        self.reset_button = QPushButton("Reset")
-
-        self.launch_button.clicked.connect(self.launch)
-        self.pause_button.clicked.connect(self.pause)
-        self.reset_button.clicked.connect(self.reset)
-
-        # Layouts
-        layout = QVBoxLayout()
-        info_layout = QHBoxLayout()
-        info_layout.addWidget(self.time_label)
-        info_layout.addWidget(self.height_label)
-        info_layout.addWidget(self.range_label)
-
-        input_layout = QHBoxLayout()
-        input_layout.addWidget(self.speed_input)
-        input_layout.addWidget(self.angle_input)
-        input_layout.addWidget(self.launch_button)
-        input_layout.addWidget(self.pause_button)
-        input_layout.addWidget(self.reset_button)
-
-        layout.addLayout(info_layout)
-        layout.addStretch()
-        layout.addLayout(input_layout)
-
-        self.setLayout(layout)
-
-    def launch(self):
+    def launch_projectile(self, v0, theta_deg, h0=0.0, g=9.8, dt=0.05):
+        self.GRAVITY, self.dt = g, dt
+        theta_rad = math.radians(theta_deg)
+        self.vx, self.vy, self.x, self.y = v0 * math.cos(theta_rad), v0 * math.sin(theta_rad), 0.0, h0
+        # If launching nearly vertical (free-fall), auto-adjust zoom so the drop fits the widget
         try:
-            speed = float(self.speed_input.text())
-            angle_deg = float(self.angle_input.text())
-            angle_rad = math.radians(angle_deg)
-
-            self.vx = speed * math.cos(angle_rad)
-            self.vy = speed * math.sin(angle_rad)
-            self.x = 0
-            self.y = 0
-            self.max_height = (self.vy ** 2) / (2 * self.GRAVITY)
-            self.total_time = (2 * self.vy) / self.GRAVITY
-            self.range = self.vx * self.total_time
-
-            self.trajectory.clear()
-            self.running = True
-            self.timer.start(int(self.dt * 1000))
-        except ValueError:
-            print("Enter valid numbers for speed and angle.")
-
-    def pause(self):
+            self.is_vertical_launch = abs(theta_deg - 90.0) < 1e-3
+            if self.is_vertical_launch and h0 is not None and h0 > 0:
+                widget_h = max(1, self.height())
+                # target to fit initial height into ~45% of widget height
+                desired_pixels = widget_h * 0.45
+                # compute zoom so that h0 * SCALE * zoom ~= desired_pixels
+                self.zoom = max(0.05, min(5.0, desired_pixels / (self.SCALE * h0)))
+        except Exception:
+            self.is_vertical_launch = False
+            pass
+        self.trajectory.clear()
+        self.running = True
+        self.timer.start(int(self.dt * 1000))
+        self.update()
+    def pause_motion(self):
         self.running = not self.running
-        if self.running:
-            self.timer.start(int(self.dt * 1000))
-        else:
-            self.timer.stop()
-
-    def reset(self):
+        if self.running: self.timer.start(int(self.dt * 1000))
+        else: self.timer.stop()
+    def reset_motion(self):
         self.running = False
         self.timer.stop()
-        self.x = 0
-        self.y = 0
-        self.trajectory.clear()
-        self.time_label.setText("Time: 0.0 s")
-        self.height_label.setText("Max Height: 0.0 m")
-        self.range_label.setText("Range: 0.0 m")
+        self.x, self.y, self.trajectory = 0.0, 0.0, []
+        # reset zoom to default so subsequent launches are predictable
+        self.zoom = 1.0
+        self.is_vertical_launch = False
         self.update()
-
     def update_position(self):
-        if not self.running:
-            return
-
-        prev_x = self.x
-        prev_y = self.y
-
+        if not self.running: return
+        prev_x, prev_y = self.x, self.y
         self.x += self.vx * self.dt
-        self.y += self.vy * self.dt - 0.5 * self.GRAVITY * self.dt ** 2
+        self.y += self.vy * self.dt - 0.5 * self.GRAVITY * self.dt * self.dt
         self.vy -= self.GRAVITY * self.dt
-
-        # Stop when hit the ground
-        if self.y < 0:
-            self.running = False
+        if self.y <= 0:
+            self.y, self.running = 0.0, False
             self.timer.stop()
-            self.y = 0
-
         self.trajectory.append((prev_x, prev_y, self.x, self.y))
-        self.time_label.setText(f"Time: {self.x / self.vx:.2f} s")
-        self.height_label.setText(f"Max Height: {self.max_height:.2f} m")
-        self.range_label.setText(f"Range: {self.range:.2f} m")
         self.update()
-
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        if delta > 0: self.zoom = min(self.zoom * 1.1, 10.0)
+        elif delta < 0: self.zoom = max(self.zoom / 1.1, 0.1)
+        self.update()
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor("blue"), 2))
+        center_x, center_y = self.width() // 2, self.height() // 2
+        painter.save()
+        painter.translate(center_x, center_y)
+        painter.scale(self.zoom, self.zoom)
+        painter.setPen(QPen(QColor('brown'), 2))
+        painter.drawLine(int(-1000 * self.SCALE), 0, int(1000 * self.SCALE), 0)
+        painter.setPen(QPen(QColor('blue'), 2))
+        for x1, y1, x2, y2 in self.trajectory:
+            painter.drawLine(int(x1 * self.SCALE), int(-y1 * self.SCALE), int(x2 * self.SCALE), int(-y2 * self.SCALE))
+        painter.setPen(QPen(QColor('red'), 2))
+        painter.setBrush(QColor('red'))
+        radius = int(5 / max(self.zoom, 0.01))
+        painter.drawEllipse(int(self.x * self.SCALE) - radius, int(-self.y * self.SCALE) - radius, 2 * radius, 2 * radius)
+        painter.restore()
 
-        # Draw trajectory
-        for line in self.trajectory:
-            x1, y1, x2, y2 = line
-            painter.drawLine(
-                int(x1 * self.SCALE),
-                int(self.height() - y1 * self.SCALE),
-                int(x2 * self.SCALE),
-                int(self.height() - y2 * self.SCALE)
-            )
+class MainGUI(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle('Projectile Motion Simulation App')
+        self.resize(1200, 800)
+        self.stack = QStackedLayout()
+        menu = self._make_menu()
+        proj = self._make_proj_panel()
+        ff = self._make_ff_panel()
+        self.stack.addWidget(menu)
+        self.stack.addWidget(proj)
+        self.stack.addWidget(ff)
 
-        # Draw projectile
-        painter.setPen(QPen(QColor("red")))
-        painter.setBrush(QColor("red"))
-        painter.drawEllipse(
-            int(self.x * self.SCALE) - 5,
-            int(self.height() - self.y * self.SCALE) - 5,
-            10,
-            10
-        )
+        # Put the stacked pages inside a widget so we can make it scrollable
+        self.stack_widget = QWidget()
+        self.stack_widget.setLayout(self.stack)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setWidget(self.stack_widget)
 
+        root = QVBoxLayout()
+        root.addWidget(self.scroll)
+        self.setLayout(root)
+    def _make_menu(self):
+        menu = QWidget()
+        menu.setStyleSheet('background-color: #87CEEB;')
+        mlay = QVBoxLayout()
+        title = QLabel('Projectile Motion Simulation App')
+        title.setStyleSheet('font-size:28px; font-weight:bold; color:black;')
+        mlay.addSpacing(30)
+        mlay.addWidget(title, alignment=Qt.AlignmentFlag.AlignHCenter)
+        mlay.addSpacing(40)
+        btn_projectile, btn_freefall, btn_exit = QPushButton('Projectile Motion'), QPushButton('Free Fall'), QPushButton('Exit')
+        for btn, color in [(btn_projectile, '#ADD8E6'), (btn_freefall, '#FFB6C1'), (btn_exit, '#DA70D6')]:
+            btn.setStyleSheet(f'background-color: {color}; color: {"white" if btn is btn_exit else "black"}; font-weight:bold; font-size:14px; padding:12px; border-radius:6px;')
+            btn.setMinimumHeight(50)
+            btn.setMinimumWidth(200)
+        btn_layout = QVBoxLayout()
+        btn_layout.setSpacing(20)
+        for btn in (btn_projectile, btn_freefall, btn_exit):
+            btn_layout.addWidget(btn, alignment=Qt.AlignmentFlag.AlignHCenter)
+        mlay.addLayout(btn_layout)
+        mlay.addStretch()
+        menu.setLayout(mlay)
+        btn_projectile.clicked.connect(lambda: self.stack.setCurrentIndex(1))
+        btn_freefall.clicked.connect(lambda: self.stack.setCurrentIndex(2))
+        btn_exit.clicked.connect(self.close)
+        return menu
+    def _make_proj_panel(self):
+        proj = QWidget()
+        proj.setStyleSheet('background-color: white;')
+        # Layout: controls on top, simulator below
+        playout = QVBoxLayout()
+        top_controls = QWidget()
+        top_layout = QHBoxLayout()
+        proj_right = QWidget()
+        proj_right_layout = QVBoxLayout()
+        back1 = QPushButton('<-- Back to Menu')
+        back1.setStyleSheet('background-color: #555; color: white; padding:8px;')
+        back1.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        proj_right_layout.addWidget(back1)
+        label_choice = QLabel('What do you want to solve for?')
+        label_choice.setStyleSheet('font-size:12px; font-weight:bold; color:black;')
+        self.proj_choice = QComboBox()
+        self.proj_choice.addItems(['Select a value...', 'Initial Velocity (v0)', 'Angle of Projection', 'Initial Height (h0)', 'Gravity (g)', 'Time of Flight (T)', 'Maximum Height (Hmax)', 'Horizontal Range (R)', 'Horizontal Position x(t)', 'Vertical Position y(t)', 'Final Impact Velocity'])
+        self.proj_choice.setStyleSheet('background-color: white; color: black; padding:6px; font-size:11px;')
+        proj_right_layout.addWidget(label_choice)
+        proj_right_layout.addWidget(self.proj_choice)
+        info = QTextEdit()
+        info.setReadOnly(True)
+        info.setPlainText('Projectile Motion - Smart Solver:\n- Enter any combination of known values.\n- Leave unused fields blank.\n- Defaults: h0=0, g=9.8, dt=0.05')
+        info.setStyleSheet('background-color:#f8f8f8; border:1px solid #ccc; padding:6px; color:black; font-size:10px;')
+        info.setMaximumHeight(100)
+        proj_right_layout.addWidget(info)
+        form_widget = QWidget()
+        self.proj_form = QFormLayout(form_widget)
+        self.proj_form.setSpacing(8)
+
+        # Explicit inputs with units/hints shown to the right
+        self.p_v0 = QLineEdit(); self.p_v0.setPlaceholderText("e.g. 20")
+        self.p_theta = QLineEdit(); self.p_theta.setPlaceholderText("e.g. 45")
+        self.p_h0 = QLineEdit(); self.p_h0.setPlaceholderText("e.g. 0")
+        self.p_t = QLineEdit(); self.p_t.setPlaceholderText("e.g. 2.5")
+        self.p_g = QLineEdit(); self.p_g.setPlaceholderText("e.g. 9.8")
+        self.p_dt = QLineEdit(); self.p_dt.setPlaceholderText("e.g. 0.05")
+        self.p_vx = QLineEdit(); self.p_vx.setPlaceholderText("e.g. 10")
+        self.p_vy = QLineEdit(); self.p_vy.setPlaceholderText("e.g. 10")
+        self.p_R = QLineEdit(); self.p_R.setPlaceholderText("e.g. 40")
+        self.p_vf = QLineEdit(); self.p_vf.setPlaceholderText("e.g. 22.4")
+
+        for field in [self.p_v0, self.p_theta, self.p_h0, self.p_t, self.p_g, self.p_dt, self.p_vx, self.p_vy, self.p_R, self.p_vf]:
+            field.setStyleSheet('color: black; background: white; border: 1px solid #ccc; padding:6px; font-size:14px;')
+
+        def wrap_with_hint(lineedit, hint_text):
+            container = QWidget()
+            h = QHBoxLayout(container)
+            h.setContentsMargins(0,0,0,0)
+            hint = QLabel(hint_text)
+            hint.setStyleSheet('color:#333; font-size:13px; padding-right:8px;')
+            h.addWidget(hint)
+            h.addWidget(lineedit)
+            return container
+
+        self.proj_form.addRow('v0 (m/s):', wrap_with_hint(self.p_v0, 'Initial Velocity'))
+        self.proj_form.addRow('? (deg):', wrap_with_hint(self.p_theta, 'Angle'))
+        self.proj_form.addRow('h0 (m):', wrap_with_hint(self.p_h0, 'Initial Height'))
+        self.proj_form.addRow('t (s):', wrap_with_hint(self.p_t, 'Time'))
+        self.proj_form.addRow('g (m/s^2):', wrap_with_hint(self.p_g, 'Acceleration (gravity)'))
+        self.proj_form.addRow('dt (s):', wrap_with_hint(self.p_dt, 'Time Step'))
+        self.proj_form.addRow('vx (m/s):', wrap_with_hint(self.p_vx, 'Horizontal Velocity'))
+        self.proj_form.addRow('vy (m/s):', wrap_with_hint(self.p_vy, 'Vertical Velocity'))
+        self.proj_form.addRow('R (m):', wrap_with_hint(self.p_R, 'Horizontal Range'))
+        self.proj_form.addRow('vf (m/s):', wrap_with_hint(self.p_vf, 'Final Velocity'))
+
+        proj_right_layout.addWidget(form_widget)
+        btn_layout = QHBoxLayout()
+        self.proj_launch, self.proj_pause, self.proj_reset = QPushButton('Launch'), QPushButton('Pause'), QPushButton('Reset')
+        for btn, color in [(self.proj_launch, '#2E8B57'), (self.proj_pause, '#FF8C00'), (self.proj_reset, '#DC143C')]:
+            btn.setStyleSheet(f'background-color: {color}; color: white; font-weight:bold; padding:8px; border-radius:4px; font-size:11px;')
+            btn_layout.addWidget(btn)
+        proj_right_layout.addLayout(btn_layout)
+        self.proj_output = QTextEdit()
+        self.proj_output.setReadOnly(True)
+        self.proj_output.setStyleSheet('color: black; background: #f0f0f0; border: 1px solid #ccc; padding:6px; font-size:10px;')
+        self.proj_output.setMaximumHeight(100)
+        proj_right_layout.addWidget(self.proj_output)
+        proj_right_layout.addStretch()
+        proj_right.setLayout(proj_right_layout)
+        proj_right.setFixedWidth(1000)
+        proj_right.setStyleSheet('font-size:14px;')
+
+        # top controls area (centered: left stretch + widget + right stretch)
+        top_layout.addStretch()
+        top_layout.addWidget(proj_right)
+        top_layout.addStretch()
+        top_controls.setLayout(top_layout)
+
+        # simulator below controls
+        self.proj_simulator = ProjectileSimulator()
+        self.proj_simulator.setMinimumHeight(360)
+
+        playout.addWidget(top_controls)
+        playout.addWidget(self.proj_simulator, stretch=1)
+        proj.setLayout(playout)
+        self.proj_launch.clicked.connect(self._proj_compute)
+        self.proj_pause.clicked.connect(self.proj_simulator.pause_motion)
+        self.proj_reset.clicked.connect(self.proj_simulator.reset_motion)
+        return proj
+
+    def _proj_compute(self):
+        idx = self.proj_choice.currentIndex()
+        if idx == 0:
+            self.proj_output.setPlainText("Select what to solve for.")
+            return
+        try:
+            v0 = float(self.p_v0.text()) if self.p_v0.text() else None
+            theta = float(self.p_theta.text()) if self.p_theta.text() else None
+            h0 = float(self.p_h0.text()) if self.p_h0.text() else 0.0
+            t = float(self.p_t.text()) if self.p_t.text() else None
+            g = float(self.p_g.text()) if self.p_g.text() else 9.8
+            dt = float(self.p_dt.text()) if self.p_dt.text() else 0.05
+            vx = float(self.p_vx.text()) if self.p_vx.text() else None
+            vy = float(self.p_vy.text()) if self.p_vy.text() else None
+            R = float(self.p_R.text()) if self.p_R.text() else None
+            vf = float(self.p_vf.text()) if self.p_vf.text() else None
+            result = None
+            if idx == 1:
+                if R is not None and theta is not None:
+                    result = v0_from_range_angle(R, theta, g)
+                elif v0 is not None:
+                    result = v0
+                if result is not None:
+                    self.proj_output.setPlainText(f"v0 = {result:.4f} m/s")
+                else:
+                    self.proj_output.setPlainText("Insufficient inputs.")
+            elif idx == 7:
+                if v0 is not None and theta is not None:
+                    result = range_from_v0_theta(v0, theta, g)
+                    self.proj_output.setPlainText(f"R = {result:.4f} m")
+                else:
+                    self.proj_output.setPlainText("Need v0 and theta.")
+            # After computing, if we have v0 and theta, launch simulator
+            try:
+                final_v0 = result if (idx == 1 and result is not None) else v0
+                final_theta = theta
+                if final_v0 is not None and final_theta is not None and not self.proj_simulator.running:
+                    self._launch_proj_sim(final_v0, final_theta, h0, g, dt)
+                    if hasattr(self, 'scroll'):
+                        self.scroll.ensureWidgetVisible(self.proj_simulator)
+            except Exception:
+                pass
+        except Exception as e:
+            self.proj_output.setPlainText(f"Error: {str(e)}")
+
+    def _make_ff_panel(self):
+        ff = QWidget()
+        ff.setStyleSheet('background-color: white;')
+        # controls on top, simulator below
+        fflayout = QVBoxLayout()
+        top_controls = QWidget()
+        top_layout = QHBoxLayout()
+        ff_right = QWidget()
+        ff_right_layout = QVBoxLayout()
+        back2 = QPushButton('<-- Back to Menu')
+        back2.setStyleSheet('background-color: #555; color: white; padding:8px;')
+        back2.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        ff_right_layout.addWidget(back2)
+        label_ff = QLabel('What do you want to solve for?')
+        label_ff.setStyleSheet('font-size:12px; font-weight:bold; color:black;')
+        self.ff_choice = QComboBox()
+        self.ff_choice.addItems(['Select a value...', 'Initial Velocity (v0)', 'Initial Height (h0)', 'Gravity (g)', 'Time to Hit Ground (T)', 'Height at Time (y)', 'Final Velocity (v)', 'Max Height', 'Velocity at Time'])
+        self.ff_choice.setStyleSheet('background-color: white; color: black; padding:6px; font-size:11px;')
+        ff_right_layout.addWidget(label_ff)
+        ff_right_layout.addWidget(self.ff_choice)
+        
+        # Info text for free fall
+        info_ff = QTextEdit()
+        info_ff.setReadOnly(True)
+        info_ff.setPlainText('Free Fall - Smart Solver:\n- Enter any combination of known values.\n- Leave unused fields blank.\n- Defaults: v0=0, g=9.8, dt=0.05')
+        info_ff.setStyleSheet('background-color:#f8f8f8; border:1px solid #ccc; padding:6px; color:black; font-size:10px;')
+        info_ff.setMaximumHeight(100)
+        ff_right_layout.addWidget(info_ff)
+        
+        # Create free-fall specific form now (clean, readable, with hints)
+        ff_form_widget = QWidget()
+        self.ff_form = QFormLayout(ff_form_widget)
+        self.ff_form.setSpacing(8)
+
+        self.ff_h0 = QLineEdit(); self.ff_h0.setPlaceholderText('e.g. 100')
+        self.ff_v0 = QLineEdit(); self.ff_v0.setPlaceholderText('e.g. 0')
+        self.ff_g = QLineEdit(); self.ff_g.setPlaceholderText('e.g. 9.8')
+        self.ff_t = QLineEdit(); self.ff_t.setPlaceholderText('e.g. 4.52')
+        self.ff_y = QLineEdit(); self.ff_y.setPlaceholderText('e.g. 0')
+        self.ff_vf = QLineEdit(); self.ff_vf.setPlaceholderText('e.g. 44.3')
+        self.ff_dt = QLineEdit(); self.ff_dt.setPlaceholderText('e.g. 0.05')
+
+        for field in [self.ff_h0, self.ff_v0, self.ff_g, self.ff_t, self.ff_y, self.ff_vf, self.ff_dt]:
+            field.setStyleSheet('color: black; background: white; border: 1px solid #ccc; padding:6px; font-size:14px;')
+
+        def wrap_ff(lineedit, hint_text):
+            container = QWidget()
+            h = QHBoxLayout(container)
+            h.setContentsMargins(0,0,0,0)
+            hint = QLabel(hint_text)
+            hint.setStyleSheet('color:#333; font-size:13px; padding-right:8px;')
+            h.addWidget(hint)
+            h.addWidget(lineedit)
+            return container
+
+        self.ff_form.addRow('h0 (m):', wrap_ff(self.ff_h0, 'Initial Height'))
+        self.ff_form.addRow('v0 (m/s):', wrap_ff(self.ff_v0, 'Initial Velocity'))
+        self.ff_form.addRow('g (m/s^2):', wrap_ff(self.ff_g, 'Gravity / Acceleration'))
+        self.ff_form.addRow('t (s):', wrap_ff(self.ff_t, 'Time'))
+        self.ff_form.addRow('y (m):', wrap_ff(self.ff_y, 'Height'))
+        self.ff_form.addRow('vf (m/s):', wrap_ff(self.ff_vf, 'Final Velocity'))
+        self.ff_form.addRow('dt (s):', wrap_ff(self.ff_dt, 'Time Step'))
+
+        ff_right_layout.addWidget(ff_form_widget)
+
+        # Free-fall control buttons and output
+        ff_btn_layout = QHBoxLayout()
+        self.ff_launch = QPushButton('Launch')
+        self.ff_launch.setStyleSheet("background-color: #2E8B57; color: white; font-weight:bold; padding:8px; border-radius:4px; font-size:11px;")
+        self.ff_pause = QPushButton('Pause')
+        self.ff_pause.setStyleSheet("background-color: #FF8C00; color: white; font-weight:bold; padding:8px; border-radius:4px; font-size:11px;")
+        self.ff_reset = QPushButton('Reset')
+        self.ff_reset.setStyleSheet("background-color: #DC143C; color: white; font-weight:bold; padding:8px; border-radius:4px; font-size:11px;")
+        ff_btn_layout.addWidget(self.ff_launch)
+        ff_btn_layout.addWidget(self.ff_pause)
+        ff_btn_layout.addWidget(self.ff_reset)
+        ff_right_layout.addLayout(ff_btn_layout)
+
+        self.ff_output = QTextEdit()
+        self.ff_output.setReadOnly(True)
+        self.ff_output.setStyleSheet('color: black; background: #f0f0f0; border: 1px solid #ccc; padding:6px; font-size:12px;')
+        self.ff_output.setMaximumHeight(100)
+        ff_right_layout.addWidget(self.ff_output)
+        ff_right_layout.addStretch()
+
+        ff_right.setLayout(ff_right_layout)
+        ff_right.setFixedWidth(1000)
+        ff_right.setStyleSheet('font-size:14px;')
+
+        # center the free-fall controls
+        top_layout.addStretch()
+        top_layout.addWidget(ff_right)
+        top_layout.addStretch()
+        top_controls.setLayout(top_layout)
+
+        self.ff_simulator = ProjectileSimulator()
+        self.ff_simulator.setMinimumHeight(360)
+
+        fflayout.addWidget(top_controls)
+        fflayout.addWidget(self.ff_simulator, stretch=1)
+        ff.setLayout(fflayout)
+        self.ff_launch.clicked.connect(self._ff_compute)
+        self.ff_pause.clicked.connect(self.ff_simulator.pause_motion)
+        self.ff_reset.clicked.connect(self.ff_simulator.reset_motion)
+        return ff
+
+    def _proj_compute(self):
+        idx = self.proj_choice.currentIndex()
+        if idx == 0:
+            self.proj_output.setPlainText("Select what to solve for.")
+            return
+        try:
+            v0 = float(self.p_v0.text()) if self.p_v0.text() else None
+            theta = float(self.p_theta.text()) if self.p_theta.text() else None
+            h0 = float(self.p_h0.text()) if self.p_h0.text() else 0.0
+            t = float(self.p_t.text()) if self.p_t.text() else None
+            g = float(self.p_g.text()) if self.p_g.text() else 9.8
+            dt = float(self.p_dt.text()) if self.p_dt.text() else 0.05
+            vx = float(self.p_vx.text()) if self.p_vx.text() else None
+            vy = float(self.p_vy.text()) if self.p_vy.text() else None
+            R = float(self.p_R.text()) if self.p_R.text() else None
+            vf = float(self.p_vf.text()) if self.p_vf.text() else None
+            result = None
+            if idx == 1:
+                if R is not None and theta is not None:
+                    result = v0_from_range_angle(R, theta, g)
+                elif v0 is not None:
+                    result = v0
+                if result is not None:
+                    self.proj_output.setPlainText(f"v0 = {result:.4f} m/s")
+                else:
+                    self.proj_output.setPlainText("Insufficient inputs.")
+            elif idx == 7:
+                if v0 is not None and theta is not None:
+                    result = range_from_v0_theta(v0, theta, g)
+                    self.proj_output.setPlainText(f"R = {result:.4f} m")
+                else:
+                    self.proj_output.setPlainText("Need v0 and theta.")
+            # After computing, if we have v0 and theta, launch simulator
+            try:
+                final_v0 = result if (idx == 1 and result is not None) else v0
+                final_theta = theta
+                if final_v0 is not None and final_theta is not None and not self.proj_simulator.running:
+                    self._launch_proj_sim(final_v0, final_theta, h0, g, dt)
+                    if hasattr(self, 'scroll'):
+                        self.scroll.ensureWidgetVisible(self.proj_simulator)
+            except Exception:
+                pass
+        except Exception as e:
+            self.proj_output.setPlainText(f"Error: {str(e)}")
+    def _ff_compute(self):
+        idx = self.ff_choice.currentIndex()
+        if idx == 0:
+            self.ff_output.setPlainText("Select what to solve for.")
+            return
+        try:
+            h0 = float(self.ff_h0.text()) if self.ff_h0.text() else None
+            v0 = float(self.ff_v0.text()) if self.ff_v0.text() else 0.0
+            g = float(self.ff_g.text()) if self.ff_g.text() else 9.8
+            t = float(self.ff_t.text()) if self.ff_t.text() else None
+            y = float(self.ff_y.text()) if self.ff_y.text() else None
+            vf = float(self.ff_vf.text()) if self.ff_vf.text() else None
+            dt = float(self.ff_dt.text()) if self.ff_dt.text() else 0.05
+            result = None
+            
+            if idx == 1:  # v0
+                if vf is not None and t is not None:
+                    result = vf - g * t
+                elif v0 is not None:
+                    result = v0
+                if result is not None:
+                    self.ff_output.setPlainText(f"v0 = {result:.4f} m/s")
+                else:
+                    self.ff_output.setPlainText("Need vf & t or v0.")
+            
+            elif idx == 2:  # h0
+                if v0 is not None and vf is not None:
+                    result = ((vf * vf) - (v0 * v0)) / (2 * g)
+                elif v0 is not None and t is not None:
+                    result = v0 * t + 0.5 * g * t * t
+                elif h0 is not None:
+                    result = h0
+                if result is not None:
+                    self.ff_output.setPlainText(f"h0 = {result:.4f} m")
+                else:
+                    self.ff_output.setPlainText("Need v0 & vf or v0 & t.")
+            
+            elif idx == 3:  # g
+                if vf is not None and v0 is not None and t is not None and t > 0:
+                    result = (vf - v0) / t
+                    self.ff_output.setPlainText(f"g = {result:.4f} m/s^2")
+                else:
+                    self.ff_output.setPlainText("Need vf, v0, t.")
+            
+            elif idx == 4:  # T (Time to hit ground)
+                if h0 is not None:
+                    T = free_fall_time(h0, v0, g)
+                    if T:
+                        self.ff_output.setPlainText(f"T = {T:.4f} s")
+                        result = T
+                    else:
+                        self.ff_output.setPlainText("Cannot compute time.")
+                else:
+                    self.ff_output.setPlainText("Need h0.")
+            
+            elif idx == 5:  # y(t) - height at time t
+                if h0 is not None and t is not None:
+                    result = h0 + v0 * t - 0.5 * g * t * t
+                    self.ff_output.setPlainText(f"y({t}s) = {result:.4f} m")
+                else:
+                    self.ff_output.setPlainText("Need h0 and t.")
+            
+            elif idx == 6:  # vf - final velocity
+                if h0 is not None:
+                    T = free_fall_time(h0, v0, g)
+                    if T:
+                        vf_calc = v0 + g * T
+                        self.ff_output.setPlainText(f"vf = {vf_calc:.4f} m/s @ t={T:.4f}s")
+                        result = vf_calc
+                    else:
+                        self.ff_output.setPlainText("Cannot compute.")
+                else:
+                    self.ff_output.setPlainText("Need h0.")
+            
+            elif idx == 7:  # Hmax - max height
+                if v0 is not None:
+                    result = (h0 if h0 is not None else 0.0) + (v0 * v0) / (2 * g)
+                    self.ff_output.setPlainText(f"Hmax = {result:.4f} m")
+                else:
+                    self.ff_output.setPlainText("Need v0.")
+            
+            elif idx == 8:  # v(t) - velocity at time t
+                if t is not None:
+                    result = v0 + g * t
+                    self.ff_output.setPlainText(f"v({t}s) = {result:.4f} m/s")
+                else:
+                    self.ff_output.setPlainText("Need t.")
+            
+            # Auto-launch simulator if we have h0 and v0
+            try:
+                final_h0 = h0
+                final_v0 = v0
+                if final_h0 is not None and final_v0 is not None and not self.ff_simulator.running:
+                    self._launch_ff_sim(final_h0, final_v0, g, dt)
+                    if hasattr(self, 'scroll'):
+                        self.scroll.ensureWidgetVisible(self.ff_simulator)
+            except Exception:
+                pass
+        except Exception as e:
+            self.ff_output.setPlainText(f"Error: {str(e)}")
+    def _launch_proj_sim(self, v0, theta, h0, g, dt):
+        """Launch projectile simulator with calculated parameters."""
+        self.proj_simulator.launch_projectile(v0, theta, h0, g, dt)
+    def _launch_ff_sim(self, h0, v0, g, dt):
+        """Launch free-fall simulator with calculated parameters."""
+        self.ff_simulator.launch_projectile(v0, 90, h0, g, dt)
+        try:
+            # ensure the simulator updates and is visible in the scroll area
+            self.ff_simulator.update()
+            self.ff_simulator.raise_()
+            self.ff_simulator.setFocus()
+            if hasattr(self, 'scroll'):
+                # give some margins so the simulator is fully visible
+                self.scroll.ensureWidgetVisible(self.ff_simulator, xmargin=20, ymargin=20)
+        except Exception:
+            pass
+
+def v0_from_range_angle(R, theta_deg, g=9.8):
+    theta = math.radians(theta_deg)
+    denom = math.sin(2 * theta)
+    if abs(denom) < 1e-12 or (R * g / denom) < 0: return None
+    return math.sqrt((R * g) / denom)
+
+def range_from_v0_theta(v0, theta_deg, g=9.8):
+    theta = math.radians(theta_deg)
+    return (v0 * v0) * math.sin(2 * theta) / g
+
+def free_fall_time(h0, v0=0.0, g=9.8):
+    if v0 == 0:
+        if h0 < 0: return None
+        return math.sqrt(2 * h0 / g)
+    a, b, c = -0.5 * g, v0, h0
+    disc = b * b - 4 * a * c
+    if disc < 0: return None
+    sqrt_d = math.sqrt(disc)
+    t1, t2 = (-b + sqrt_d) / (2 * a), (-b - sqrt_d) / (2 * a)
+    times = [t for t in (t1, t2) if t >= 0]
+    return max(times) if times else None
 
 if __name__ == "__main__":
+    print("Launching Projectile Motion Simulator...")
     app = QApplication(sys.argv)
-    window = ProjectileWidget()
-    window.show()
+    gui = MainGUI()
+    gui.show()
     sys.exit(app.exec())
